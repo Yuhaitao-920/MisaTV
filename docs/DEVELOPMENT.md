@@ -15,11 +15,12 @@
 ## 请求链路
 
 ```text
-AppState ──> SourceService ──> CmsSource      (type 0 / 1 / 4，MovieParser 解析 XML / JSON)
-                          ├──> JsSpiderService (type 3, .js  → QuickJS isolate)
-                          ├──> PySpiderService (type 3, .py  → 嵌入式 Python)
-                          ├──> JarSpiderService(type 3, jar  → JVM 反射调用)
-                          └──> KazumiSource    (type 5, 规则源)
+AppState ──> SourceService ──> CmsSource        (type 0 / 1 / 4，MovieParser 解析 XML / JSON)
+                          ├──> JsSpiderService   (type 3, .js → QuickJS isolate)
+                          ├──> NodeCatVodService (.js.md5 → Node 子进程 + NDJSON)
+                          ├──> PySpiderService   (type 3, .py → 桌面外置 / Android Chaquopy)
+                          ├──> JarSpiderService  (type 3, jar → 桌面 JVM / Android DexClassLoader)
+                          └──> KazumiSource      (type 5, 规则源)
 ```
 
 播放链路：`SourceService.resolvePlay` → `play_result_parser` 归一化 → `AppState.preparePlay`
@@ -261,14 +262,15 @@ JVM 里的 jar 蜘蛛（自带 OkHttp）与 JS 蜘蛛的 curl 子进程——这
 | 类型 | 实现要点 |
 | --- | --- |
 | `.js` | QuickJS 在独立 isolate 执行，`req()` 由 curl 子进程提供同步语义；脚本落盘缓存 6 小时，断网回退旧缓存。超时**不能**用 `Isolate.immediate` 强杀（会把原生 runtime 拆掉，之后 native 代码访问已释放内存 → `quickjs_c_bridge.dll` 里 c0000409 闪退），要用 `beforeNextEvent` 等当前原生调用回到事件循环后再终止 |
-| `.py` | Windows：首次使用按需下载 Python 3.11 嵌入式运行时，`assets/python_runner/runner.py` 是桥；Android：Chaquopy 内置 CPython 3.12，进程内跑同一份 runner（见下） |
-| `jar` / DEX | 下载 jar → 若含 `classes.dex` 用 dex2jar 转换 → 反射调用 `stubs.jar` 里的 `SpiderRunner`；dex2jar 对 R8「去掉构造器」的 `NEW` 误译由 `DexJarRepair` 修正 |
-| 加固壳 | 首次用 unidbg ARM 桥解包，缓存到 `jvm_cache/payloads/<jar>/`；之后用 shell-shim（纯 Java 影子 `DexNative`）加载缓存，不再启动模拟器 |
+| `.js.md5` 猫源 | 不是 QuickJS 脚本，而是 CatVodOpen 的 Node 服务包；先校验 32 位 MD5，再启动 Node，通过 stdio NDJSON 调用 bundle 内的 Fastify `inject()`。Windows 使用随包 Node，macOS 已接入准备脚本但发布 CI 未启用，普通 Android 使用 APK 内 arm64 Node，TV 版不包含 |
+| `.py` | Windows / macOS：发布包内置 Python 3.11 与 requests/lxml 等依赖，首次使用复制到用户目录，`assets/python_runner/runner.py` 是桥；Android：Chaquopy 内置 CPython 3.12，进程内跑同一份 runner（见下） |
+| `jar` / DEX | 桌面：随包 JRE 17 + dex2jar，若含 `classes.dex` 先转换，再反射调用 `stubs.jar` 里的 `SpiderRunner`；Android：ART / DexClassLoader，不需要 JRE。dex2jar 对 R8「去掉构造器」的 `NEW` 误译由 `DexJarRepair` 修正 |
+| 加固壳 | Windows / macOS：首次用 unidbg ARM 桥解包，缓存到 `jvm_cache/payloads/<jar>/`；之后用 shell-shim（纯 Java 影子 `DexNative`）加载缓存，不再启动模拟器 |
 
 ### Android 的 Python 运行时（Chaquopy）
 
 Android 10（API 29）起，targetSdk ≥ 29 的应用不能 `exec()` 应用数据目录里的文件
-（Termux 为此长期停在 targetSdk 28），所以 Windows 的「下载 python.exe 再
+（Termux 为此长期停在 targetSdk 28），所以 Windows 的「复制内置 python.exe 再
 `Process.run`」在 Android 上必然失败。Android 端改为 Chaquopy：
 
 - CPython 3.12 与 pip 依赖在构建期打进 APK（`android/app/build.gradle.kts` 的
@@ -331,15 +333,26 @@ jar 系蜘蛛**不读 `ext` 里的网盘凭据**，必须由应用主动落盘�
 
 启动后 `UpdateGate` 会请求 GitHub 的 `/releases/latest`，只有远端版本高于
 `kAppVersion`（`lib/core/app_version.dart`，与 `pubspec.yaml` 的 `version` 保持一致，
-有测试守护）才弹窗，三个按钮分别是【下载】（打开 release 里的 Windows zip 资产，
-没有资产就打开 release 页面）、【网盘下载】（123 云盘固定地址）、【稍后提醒】
-（什么都不持久化，所以下次启动还会再弹）。仓库没有 release 时会退回 release 列表、
-再退回 tag，且只认版本形状的 tag（`v0.9.1`）。
+有测试守护）才弹窗，三个按钮分别是【下载】（按当前平台精确挑选 Release 资产：安卓全功能版
+选 `MisaTV-android-arm64.apk`，TV 版选 `MisaTV-TV-arm64.apk`，Windows 选
+`MisaTV-windows-x64.zip`，macOS 选 `MisaTV-macos-arm64.zip`；Linux 仅选择明确标注
+Linux 的资产。没有匹配资产就打开发布页，绝不回退下载其他平台的包）、【网盘下载】
+（123 云盘固定地址）、【稍后提醒】（什么都不持久化，所以下次启动还会再弹）。安卓下载完成后
+按钮变为【安装更新】，通过 `FileProvider` 调起系统安装器；首次安装未知来源应用时会先打开
+系统授权页。
+仓库没有 release 时会退回 release 列表、再退回 tag，且只认版本形状的 tag（`v0.9.1`）。
 
 要真正触发提示：在 GitHub 上发布一个 tag 高于当前版本的 release（例如 `v0.9.1`）
 并填好更新说明即可。调试弹窗可以用
 `flutter build windows --release --dart-define=MISA_UPDATE_REPO=microsoft/vscode`
 把检查指向别的仓库，不传时用本仓库（常量会被 tree-shake）。
+
+## 窗口行为与平台边界
+
+- Windows 使用自绘无边框标题栏，提供最小化、最大化/还原和关闭；详情页与播放器的最小化按钮只在 Windows 常规模式显示，全屏播放器不显示。
+- macOS 保留系统标题栏，不绘制 Flutter 的最小化/最大化/关闭按钮；窗口关闭仍由 `window_manager` 拦截并走统一退出清理。
+- 沉浸观影使用独占全屏，退出时还原窗口尺寸与位置；TV 根页面返回只回首页或提示，不伪装成桌面退出。
+- 播放器睡眠定时只在 Android 全功能版显示，Windows、macOS 与 TV 均无入口。
 
 ## Windows 渲染与内存
 
@@ -358,8 +371,8 @@ Flutter 3.47 在 Windows 默认走 Impeller OpenGLESSDF 后端，本项目的圆
 
 | 变体 | 命令 | applicationId | 界面 |
 | --- | --- | --- | --- |
-| 全功能 | `flutter build apk --release --target-platform android-arm64` | `com.kniephos.kniephos` | 沉浸 + 常规 |
-| TV 精简 | 同上追加 `--dart-define=MISA_TV=true` | `com.kniephos.kniephos.tv` | **只有沉浸** |
+| 全功能 | `flutter build apk --release --flavor full --target-platform android-arm64` | `com.kniephos.kniephos` | 沉浸 + 常规 |
+| TV 精简 | `flutter build apk --release --flavor tv --target lib/main_tv.dart --target-platform android-arm64 --dart-define=MISA_TV=true` | `com.kniephos.kniephos.tv` | **只有沉浸** |
 
 两个包**独立 applicationId**，可并存安装；签名用同一个 keystore（以后要合并
 包名也不会出现签名冲突）。
@@ -382,8 +395,8 @@ const bool kMisaTv = bool.fromEnvironment('MISA_TV');
 | 常规 UI 页面（`lib/ui/pages/`） | `AppShell` 强制走 `ImmersiveShell` | 电视只用遥控器，鼠标界面没意义 |
 | 常规详情页 | 换 `lib/ui/tv_detail_page.dart`（海报 + 简介 + 选集 + 播放） | `DetailPage` 两千多行，含剧照墙 / 演职员 / 影评，都要额外请求 |
 | 一起看 | 播放器入口加 `!kMisaTv` | 单台电视没有这个场景 |
-| DLNA 投屏 | 同上 | 电视自己就是被投屏目标，且已有「流转」 |
 | 外部播放器管理 | 同上（TV 上没有 PotPlayer / MPV 可调起） | — |
+| Node 猫源运行时 | 不 stage `src/full/jniLibs`，`NodeHostPlugin` 在 TV 包直接报不可用 | TV  flavor 不包含 Node `.so` 与授权文件 |
 | `assets/jvm/**` | Gradle `resources.excludes`（**安卓全平台都不需要**） | 安卓走 ART / DexClassLoader，`JvmRuntime.jarSpiderReady()` 对 Android 直接返回 true |
 | `assets/aria2/**` | 同上 | Windows 的 aria2c.exe，安卓用内置 BT 实现 |
 | 多余字体 | CI 构建前删除 4 个字重 | TV 远看分辨不出字重，省约 32 MB |
@@ -398,7 +411,8 @@ WebDAV、弹幕、设备流转。
 
 ```bash
 # 本地
-flutter build apk --release --target-platform android-arm64 --dart-define=MISA_TV=true
+flutter build apk --release --flavor tv --target lib/main_tv.dart \
+  --target-platform android-arm64 --dart-define=MISA_TV=true
 
 # CI
 .github/workflows/build-android-tv.yml（手动触发或发布 release 时自动出包）
@@ -451,11 +465,45 @@ versionCode，并校验 ABI、SHA-256 与签名。
 
 GitHub 资产统一走 `https://gh-proxy.com/`（`ghProxyUrl` / `ghProxyCandidates`），
 直连只作最后兜底；非 GitHub 镜像（华为云 / 清华 / PyPI / Maven）保持原样。
-覆盖 MPV 整合包、JRE / dex2jar、沉浸标题字体、GitHub API 更新检查与更新包下载。
+覆盖 MPV 整合包、沉浸标题字体、GitHub API 更新检查与更新包下载。
+Windows 发布包的 JRE / dex2jar / Maven 宿主库 / Python 依赖 / Node / unidbg 均由
+`tool/prepare_windows_runtimes.ps1` 在构建期放入 `runtime/`，应用首次使用只做本地复制，
+不测速、不联网；下载逻辑仅保留给损坏包或旧版本安装。macOS 的
+`tool/prepare_macos_runtimes.sh` 已实现，但发布 CI 尚未执行，详见下节。
 
 Yaozhi MPV：设置项初始化时静默请求 latest release，只有已安装且远端数字版本更高
 时才显示「更新」按钮；不弹窗、不强制、不在启动时提醒。更新先下载/解压到
 `mpv-yaozhi.new`，全部成功后才替换旧目录，失败保留旧版本。
+
+## macOS arm64 运行时支持（发布 CI 尚未接入）
+
+macOS 的运行时加载层和准备脚本已经接入，但 `.github/workflows/build-macos.yml` 当前仍只执行 Flutter 构建与压缩，**不会**准备或复制 `runtime/`。因此正式 macOS 包目前不保证 JRE、Python、Node.js、dex2jar、unidbg 与 aria2 随包，文档和发布说明不能宣称已内置。
+
+已实现的准备目标：
+
+| 组件 | macOS 产物 | 目标位置 |
+| --- | --- | --- |
+| JRE 17 | Temurin 17.0.21.1 aarch64 JRE，保留 `legal/` | `Contents/Resources/runtime/jre` |
+| dex2jar | 平台无关的 `dex-tools-v2.4.jar` 与依赖 jar | `Contents/Resources/runtime/d2j` |
+| JVM 宿主库 | 9 个 Maven jar | `Contents/Resources/runtime/libs` |
+| Python 3.11 | python-build-standalone 3.11.18 arm64 + 16 个依赖 | `Contents/Resources/runtime/python` |
+| Node.js 22 | 官方 darwin-arm64 `bin/node` 与 `LICENSE` | `Contents/Resources/runtime/node` |
+| unidbg | 18 个 Maven jar；native 库确认包含 `natives/osx_arm64` | `Contents/Resources/runtime/unidbg` |
+| aria2 | arm64 `aria2c` 与所需动态库、许可 | `Contents/Resources/runtime/aria2` |
+
+已实现约束：
+
+1. `tool/prepare_macos_runtimes.sh` 只在 Darwin + arm64 上运行，归档下载校验 SHA-256；Maven jar 校验镜像提供的 `.sha1`。
+2. `BundledRuntime` 在 macOS 同时查找 `<exe>/runtime` 与 `<app>/Contents/Resources/runtime`，复制时保留 Unix 可执行位。
+3. QuickJS 的同步 HTTP 在 Windows 用 `curl.exe`，macOS 用系统 `/usr/bin/curl`。
+4. Release 与 DebugProfile entitlements 已开启 `allow-jit` 与 `disable-library-validation`。
+
+发布 CI 仍需补齐：
+
+1. 在 arm64 runner 执行准备脚本，并把 `runtime/` 复制进 `.app`。
+2. 删除 Flutter 资源里的 `assets/aria2`（Windows exe）、`assets/node_runtime`（Android Node 授权）和 `assets/python_runner/windows-ca.pem`；`assets/jvm` 的 shim jar 保留。
+3. 对所有随包 Mach-O 断言 arm64，冒烟执行 `java -version`、Python import、`node --version`、`aria2c --version`，并确认 aria2 不再引用 `/opt/homebrew`。
+4. 修改嵌套二进制后重新 ad-hoc 签名并执行 `codesign --verify --deep --strict`；当前仓库没有 Developer ID / 公证 secret，不冒充已公证包。
 
 ## Windows 发布包的 VC++ 运行库
 
@@ -584,7 +632,7 @@ OkHttp、JS 蜘蛛的 `req()` 走 curl 子进程，这两条路径看不到。
 
 `lib/services/jar_spider/warmup_plan.dart` + `JarSpiderService.warmUpSite`。
 
-JAR 源的**首次**调用要下载 JRE、做 jar→dex 转换、起 JVM、蜘蛛 `init()` 解挑战，
+JAR 源的**首次**调用要复制随包 JRE、做 jar→dex 转换、起 JVM、蜘蛛 `init()` 解挑战，
 几十秒起步。用户点搜索才开始，第一批结果注定慢——这是「第一次搜索特别慢」的
 主因，耗时档案（见上节）也救不了，因为那时还没有档案。
 
@@ -594,7 +642,7 @@ JAR 源的**首次**调用要下载 JRE、做 jar→dex 转换、起 JVM、蜘�
 - **只预热参与搜索的源**：用户关掉的源不该占启动开销；
 - **按实测耗时升序**：先预热快的，收益最直接；
 - **串行**：同时拉多只 JVM 会互相抢 CPU 与磁盘，反而更慢；
-- **`runtimeReady == false` 时整段跳过**：不静默下载几十 MB 运行时。
+- **`runtimeReady == false` 时整段跳过**：不静默复制或下载几十 MB 运行时。
 
 `warmUpSite` 的三个契约：绝不抛错（失败让真正搜索时重试）、不写健康度（不代表
 用户可见的失败）、按 `key+jar+api` 幂等（同一源只预热一次，失败会解绑以便重试）。
@@ -608,8 +656,8 @@ JAR 源的**首次**调用要下载 JRE、做 jar→dex 转换、起 JVM、蜘�
 
 | 类别 | 典型原因 | 提示方向 |
 | --- | --- | --- |
-| `runtimeMissing` | 没装 JRE / Python / 加固壳支持 | 去设置安装（装了却报缺失 → 提示重装） |
-| `runtimeInstalling` | 运行时正在下载 | 等完成即可 |
+| `runtimeMissing` | 随包 JRE / Python / 加固壳支持不可用或损坏 | 重新安装应用恢复随包组件 |
+| `runtimeInstalling` | 正在复制 / 准备随包运行时 | 等完成即可 |
 | `sourceBroken` | HTTP 4xx/5xx、脚本语法错、蜘蛛抛错 | 换源 |
 | `network` | 超时、连接失败、证书 | 检查网络与代理 |
 | `needsExt` | 站点缺 ext | 补 ext |
@@ -648,12 +696,12 @@ JAR 源的**首次**调用要下载 JRE、做 jar→dex 转换、起 JVM、蜘�
 `GridNavigator` 只用于列数固定的纯网格场景（如分类页），并且明确「行首按左不换行」，
 避免遥控器上「按一下左键跳到上一行末尾」这种困惑手感。
 
-## 睡眠定时器
+## 睡眠定时器（仅 Android 全功能版）
 
 `lib/services/player/sleep_timer.dart` + `lib/ui/widgets/sleep_timer_sheet.dart`。
 
-Windows 端没有系统级「到点暂停」的可靠办法（`SetThreadExecutionState` 只能阻止
-休眠，不能暂停播放），所以自己实现。两种模式：
+播放器只在 Android 全功能版显示睡眠定时入口；Windows、macOS 与 TV 版均不显示。
+两种模式：
 
 | 模式 | 用途 |
 | --- | --- |
@@ -829,14 +877,16 @@ JS / PY 也各有自己的执行器池。**不要把这两个层次混为一谈*
 （XML / JSON、多线路、选集、筛选）、直播解析、XMLTV 时间与匹配、直播导出、自定义直播 UA（规则匹配 / 优先级 / 设置页行为）、播放器画面比例与外部播放器探测、
 备份格式（原生 / 旧版 Win-Box / `user-config.json`）、合并导出、本地直播源、本地中继（含 WebDAV 鉴权与
 `/bt` Range 取流）、m3u8 去广告、VIP 解析、字幕与弹幕（屏蔽词、屏占、排轨）、豆瓣元数据与封面补全、
-WebDAV（PROPFIND 解析）、DLNA（SSDP / DIDL-SOAP / 投屏动作链）、磁力（magnet 解析 / 选片 / piece 位序）、
+WebDAV（PROPFIND 解析）、磁力（magnet 解析 / 选片 / piece 位序）、
 内容过滤（关键词归一 / 多字段匹配 / 密码摘要）、影视台词、本地包路径改写、网盘 Cookie 四通道落盘。
 
-不覆盖：UI 渲染、真实源站网络、JVM / Python 真实调用。
+不覆盖：真实源站网络、真实 QuickJS / Python / JVM / unidbg / TVBus / fvp 解码的端到端调用，以及跨平台视觉黄金图。仓库已有 widget 测试（沉浸 / TV、设置页等），Android 另有 JVM 单元测试覆盖广告文本匹配、存储权限声明和网盘登录闸门。
 
 ## 已知边界
 
 - 音频源码直通（SPDIF / HDMI 比特流）与超分辨率未实现：libmdk 没有对应接口，不做假开关。
 - PUSH 源不支持。
 - Web 版仅用于界面预览，播放能力受浏览器编解码与跨域策略限制。
+- Linux 没有 Flutter runner 或发布工作流；更新器只匹配明确标注 Linux 的资产。
+- macOS 当前只交付 arm64，并由 CI ad-hoc 签名；没有 Developer ID 公证，首次打开可能需要在“隐私与安全性”中允许运行。
 - 端口 9978 被占用时会换端口；壳内生成的地址若硬编码 9978 / `-1`，`SpiderHost` 会统一改写成本 JVM 实际端口。

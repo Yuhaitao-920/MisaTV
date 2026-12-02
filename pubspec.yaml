@@ -79,3 +79,5 @@ flutter:
     - assets/jvm/
     - assets/jvm/shell-real/
     - assets/aria2/
+    - assets/node_runner/
+    - assets/node_runtime/
