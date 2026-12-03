@@ -43,7 +43,8 @@ import '../../services/player/mpv_kit_session.dart';
 import '../../services/player/skip_segments.dart';
 import '../../services/player/sleep_timer.dart';
 import '../../services/relay/local_relay.dart';
-import '../../services/party/party_room.dart';
+import '../../core/app_variant.dart';
+import '../../services/party/party_media.dart';
 import '../../services/jar_spider/hyms_native.dart';
 import '../../services/mpv_extension.dart';
 import '../../services/play_page_unwrap.dart';
@@ -319,6 +320,10 @@ class _PlayerPageState extends State<PlayerPage>
   bool _partyBound = false;
   int _lastPartyPushAt = 0;
   bool _partyMismatchNotified = false;
+  String _partyMediaBlocked = '';
+  bool _partyMediaTooLongNotified = false;
+  bool _partyMediaDriveNotified = false;
+  int _partyMediaAppliedSeq = 0;
 
   /// 播放器「详情」悬浮层开关与每秒刷新时钟 / 网速的计时器。
   bool _detailsVisible = false;
@@ -467,7 +472,7 @@ class _PlayerPageState extends State<PlayerPage>
     _appDark = Theme.of(context).brightness == Brightness.dark;
     // 移动端播放时自动横屏：进入播放器即请求横屏，并隐藏系统栏（沉浸模式）
     // 避免系统状态栏/导航栏的白色条盖住播放器按键；退出时（dispose）恢复。
-    if (_isMobile && _app.playerSettings.autoLandscape) {
+    if (_isMobile && (kMisaTv || _app.playerSettings.autoLandscape)) {
       unawaited(
         SystemChrome.setPreferredOrientations(<DeviceOrientation>[
           DeviceOrientation.landscapeLeft,
@@ -546,21 +551,15 @@ class _PlayerPageState extends State<PlayerPage>
       );
     }
     _syncSleepInhibitor();
-    // 一起看：房主把进度广播到局域网（内部按 800ms 节流）。
-    final party = _app.watchParty;
-    if (party.hosting && !_live) {
+    // 一起看：把本地进度上报给 Syncplay 房间。
+    //
+    // 房间里每个人都有同样义务上报（不再区分房主 / 观众），否则别人的
+    // 前向延迟补偿拿不到你的时间戳。1.5 秒一次足够，Syncplay 本身也有节流。
+    if (!_live && _app.watchParty.active) {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now - _lastPartyPushAt >= 1500) {
         _lastPartyPushAt = now;
-        party.publish(
-          PartyState(
-            title: _detail.name,
-            episodeName: _episodeName,
-            episodeIndex: _index,
-            positionMs: value.position.inMilliseconds,
-            playing: value.isPlaying,
-          ),
-        );
+        unawaited(_publishPartyState());
       }
     }
     if (!_live && value.isCompleted && !_completedHandled) {
@@ -1820,7 +1819,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 恢复系统栏配色，避免播放时的黑色导航栏带到亮色列表页。
     if (_isMobile) _restoreSystemBars();
     // 移动端自动横屏：离开播放器时恢复系统默认方向。
-    if (_opened && _isMobile) {
+    if (_opened && _isMobile && !kMisaTv) {
       unawaited(SystemChrome.setPreferredOrientations(<DeviceOrientation>[]));
     }
     super.dispose();
