@@ -65,6 +65,51 @@ jobs:
       - name: Accept Android licenses
         run: yes | flutter doctor --android-licenses || true
 
+      - name: Decode fixed Android release keystore
+        run: |
+          mkdir -p "$RUNNER_TEMP/android-signing"
+          cat > "$RUNNER_TEMP/android-signing/release.jks.b64" <<'EOF'
+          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
+          EOF
+          tr -d '\n' < "$RUNNER_TEMP/android-signing/release.jks.b64" | base64 -d > "$RUNNER_TEMP/android-signing/release.jks"
+          chmod 600 "$RUNNER_TEMP/android-signing/release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/android-signing/release.jks" -storepass android -alias androiddebugkey | head -3
+
       # 可选资源：assets/jvm/shell-real/*.jar 是第三方加固壳解包产物，
       # 版权归各自权利人，上游仓库不分发（.gitignore 也排除了它们）。
       # 只有你自行合法持有并放入仓库 / Secret 时，这一步才会把它们并入 assets。
@@ -119,6 +164,11 @@ jobs:
           fi
 
       - name: Build release APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/android-signing/release.jks
+          ANDROID_STORE_PASSWORD: android
+          ANDROID_KEY_ALIAS: androiddebugkey
+          ANDROID_KEY_PASSWORD: android
         run: flutter build apk --release --target-platform android-arm64
 
       # 校验随包资源确实进了 APK，并生成清单方便核对。
