@@ -114,10 +114,23 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   bool _volumeHudVisible = false;
   Timer? _volumeHudTimer;
 
+  /// 安卓播放页垂直滑动手势：左半屏调系统亮度、右半屏调播放器音量。
+  static const MethodChannel _androidDeviceChannel = MethodChannel(
+    'com.kniephos.kniephos/sleep_inhibitor',
+  );
+  String? _verticalDragMode;
+  double? _androidBrightness;
+  bool _brightnessOverridden = false;
+  bool _brightnessHudVisible = false;
+  Timer? _brightnessHudTimer;
+
   bool get _isMobile =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
+
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   bool get _isDesktop => !kIsWeb && !_isMobile;
 
@@ -160,6 +173,10 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
       );
       _landscapeUiApplied = true;
+    }
+    // 安卓读取系统亮度，供左半屏垂直滑动调亮度用。
+    if (_isAndroid) {
+      unawaited(_syncAndroidDeviceState());
     }
     BossKeyService.instance.bindPlayer(
       this,
@@ -501,6 +518,143 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     _volumeHudTimer = Timer(const Duration(milliseconds: 1200), () {
       if (mounted) setState(() => _volumeHudVisible = false);
     });
+  }
+
+  /// 进入播放器时读取系统亮度，供左半屏滑动调亮度用。
+  Future<void> _syncAndroidDeviceState() async {
+    if (!_isAndroid) return;
+    try {
+      final brightness = await _androidDeviceChannel.invokeMethod<num>(
+        'getScreenBrightness',
+      );
+      if (brightness != null && brightness >= 0) {
+        _androidBrightness = brightness.toDouble().clamp(0.01, 1.0);
+      }
+    } catch (_) {}
+  }
+
+  void _onVerticalDragStart(DragStartDetails details) {
+    if (!_isAndroid) return;
+    final size = MediaQuery.sizeOf(context);
+    final padding = MediaQuery.paddingOf(context);
+    // 避开系统栏手势区，避免与系统返回或下拉通知栏冲突。
+    final topGuard = padding.top + 32 > 48 ? padding.top + 32 : 48.0;
+    final bottomGuard = padding.bottom + 32 > 48 ? padding.bottom + 32 : 48.0;
+    final dy = details.globalPosition.dy;
+    if (dy < topGuard || dy > size.height - bottomGuard) {
+      _verticalDragMode = null;
+      return;
+    }
+    _verticalDragMode = details.globalPosition.dx < size.width / 2
+        ? 'brightness'
+        : 'volume';
+    if (_verticalDragMode == 'brightness' && _androidBrightness == null) {
+      unawaited(_syncAndroidDeviceState());
+    }
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    if (!_isAndroid || _verticalDragMode == null) return;
+    final size = MediaQuery.sizeOf(context);
+    final padding = MediaQuery.paddingOf(context);
+    final usableHeight = size.height - padding.top - padding.bottom;
+    if (usableHeight <= 0) return;
+    final delta = -details.delta.dy / (usableHeight * 0.65);
+    if (delta == 0) return;
+    if (_verticalDragMode == 'brightness') {
+      final cur = _androidBrightness;
+      if (cur == null) return;
+      final next = (cur + delta).clamp(0.01, 1.0).toDouble();
+      _androidBrightness = next;
+      _brightnessOverridden = true;
+      unawaited(
+        _androidDeviceChannel.invokeMethod<void>('setScreenBrightness', next),
+      );
+      _flashBrightnessHud();
+    } else if (_verticalDragMode == 'volume') {
+      unawaited(_setVolume(_volume + delta));
+      _flashVolumeHud();
+    }
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) => _finishVerticalDrag();
+
+  void _onVerticalDragCancel() => _finishVerticalDrag();
+
+  void _finishVerticalDrag() {
+    final mode = _verticalDragMode;
+    _verticalDragMode = null;
+    if (mode == 'volume' && mounted) {
+      unawaited(_setVolume(_volume, persist: true));
+    }
+  }
+
+  void _flashBrightnessHud() {
+    _brightnessHudTimer?.cancel();
+    if (mounted) {
+      setState(() => _brightnessHudVisible = true);
+    }
+    _brightnessHudTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) setState(() => _brightnessHudVisible = false);
+    });
+  }
+
+  Widget _androidBrightnessHud() {
+    if (!_isAndroid) return const SizedBox.shrink();
+    final value = (_androidBrightness ?? 0.5).clamp(0.0, 1.0);
+    final icon = value < 0.35
+        ? Icons.brightness_low_rounded
+        : (value < 0.7
+              ? Icons.brightness_medium_rounded
+              : Icons.brightness_high_rounded);
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 110,
+      child: Center(
+        child: IgnorePointer(
+          child: AnimatedOpacity(
+            opacity: _brightnessHudVisible ? 1 : 0,
+            duration: const Duration(milliseconds: 160),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.62),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, color: Colors.white, size: 18),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 132,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: value,
+                        minHeight: 4,
+                        backgroundColor: Colors.white24,
+                        valueColor: const AlwaysStoppedAnimation(Colors.white),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    '${(value * 100).round()}%',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _showControls() {
@@ -943,6 +1097,13 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     _detailsTimer?.cancel();
     _volumeWheelTimer?.cancel();
     _volumeHudTimer?.cancel();
+    // 离开播放器时恢复系统亮度（撤销本次会话的亮度覆盖）。
+    _brightnessHudTimer?.cancel();
+    if (_isAndroid && _brightnessOverridden) {
+      unawaited(
+        _androidDeviceChannel.invokeMethod<void>('setScreenBrightness', -1.0),
+      );
+    }
     _fsAnim.dispose();
     if (_sleepHeld) {
       _sleepHeld = false;
@@ -1068,6 +1229,10 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                 // 必须用 opaque 才能让点击回到控制栏显隐逻辑。
                 behavior: HitTestBehavior.opaque,
                 onTap: _handleTap,
+                onVerticalDragStart: _isAndroid ? _onVerticalDragStart : null,
+                onVerticalDragUpdate: _isAndroid ? _onVerticalDragUpdate : null,
+                onVerticalDragEnd: _isAndroid ? _onVerticalDragEnd : null,
+                onVerticalDragCancel: _isAndroid ? _onVerticalDragCancel : null,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -1368,6 +1533,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                         ),
                       ),
                     ),
+                    _androidBrightnessHud(),
                     if (_detailsVisible) _detailsOverlay(context),
                   ],
                 ),
