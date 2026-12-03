@@ -234,6 +234,10 @@ class _PlayerPageState extends State<PlayerPage>
   /// 运行时识别出的直播流：隐藏进度条 / 弹幕 / 片头片尾，底部显示「直播」。
   bool _live = false;
 
+  /// 手机横向滑动进度（同步上游）：拖动起点与拖动中的目标位置（null = 未在拖动）。
+  Duration? _seekDragTarget;
+  Duration _seekDragBase = Duration.zero;
+
   /// 进度条右键单击 / 双击判定：双击清除记录，单击取点。
   /// 单击要等过双击窗口才执行，否则第二次按下时第一次的设置已经落盘，撤不回来。
   Timer? _skipTapTimer;
@@ -1721,6 +1725,98 @@ class _PlayerPageState extends State<PlayerPage>
 
   bool get _isDesktop => !kIsWeb && !_isMobile;
 
+  /// 手机横向滑动：按屏幕宽度映射成进度，松手才真正 seek（同步上游）。
+  /// 拖动过程只更新预览 HUD，避免每一帧都向内核发 seek。
+  void _onSeekDragStart(DragStartDetails details) {
+    if (!_isMobile || _live) return;
+    if (_duration <= Duration.zero) return;
+    _seekDragBase = _position;
+    setState(() => _seekDragTarget = _position);
+  }
+
+  void _onSeekDragUpdate(DragUpdateDetails details) {
+    final target = _seekDragTarget;
+    if (target == null) return;
+    final totalMs = _duration.inMilliseconds;
+    if (totalMs <= 0) return;
+    final width = MediaQuery.sizeOf(context).width;
+    if (width <= 0) return;
+    final deltaMs = (details.primaryDelta ?? 0) / width * totalMs;
+    var next = target + Duration(milliseconds: deltaMs.round());
+    if (next < Duration.zero) next = Duration.zero;
+    if (next > _duration) next = _duration;
+    setState(() => _seekDragTarget = next);
+  }
+
+  void _onSeekDragEnd(DragEndDetails details) {
+    final target = _seekDragTarget;
+    if (target == null) return;
+    setState(() => _seekDragTarget = null);
+    _seekTo(target);
+  }
+
+  void _onSeekDragCancel() {
+    if (_seekDragTarget == null) return;
+    setState(() => _seekDragTarget = null);
+  }
+
+  /// 横向滑动进度的预览浮层：目标时间 + 相对起点的快进 / 快退量。
+  Widget _seekDragHud() {
+    final target = _seekDragTarget;
+    if (target == null) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final diff = target - _seekDragBase;
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.74),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      diff.isNegative
+                          ? Icons.fast_rewind_rounded
+                          : Icons.fast_forward_rounded,
+                      color: theme.colorScheme.primary,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${_fmt(target)} / ${_fmt(_duration)}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${diff.isNegative ? '-' : '+'}${_fmt(diff.abs())}',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.72),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
@@ -2605,7 +2701,11 @@ class _PlayerPageState extends State<PlayerPage>
                 // 默认的 deferToChild 会导致单击落空、无法唤出控制栏返回。
                 behavior: HitTestBehavior.opaque,
                 onTap: _toggleControls,
-                // 安卓垂直滑动：左半屏调亮度、右半屏调音量（同步上游）。
+                // 手机横向滑动调进度、安卓垂直滑动调亮度/音量（同步上游）。
+                onHorizontalDragStart: _isMobile ? _onSeekDragStart : null,
+                onHorizontalDragUpdate: _isMobile ? _onSeekDragUpdate : null,
+                onHorizontalDragEnd: _isMobile ? _onSeekDragEnd : null,
+                onHorizontalDragCancel: _isMobile ? _onSeekDragCancel : null,
                 onVerticalDragStart: _isAndroid ? _onVerticalDragStart : null,
                 onVerticalDragUpdate: _isAndroid ? _onVerticalDragUpdate : null,
                 onVerticalDragEnd: _isAndroid ? _onVerticalDragEnd : null,
@@ -2713,6 +2813,7 @@ class _PlayerPageState extends State<PlayerPage>
                       ),
                     ),
                     _androidBrightnessHud(),
+                    _seekDragHud(),
                     if (_detailsVisible && !_mini) _detailsOverlay(context),
                   ],
                 ),
