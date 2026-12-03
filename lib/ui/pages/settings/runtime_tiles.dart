@@ -384,7 +384,6 @@ class _JvmRuntimeTileState extends State<_JvmRuntimeTile> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    _installed
                     _runtimeLocationHint(
                       _installed
                           ? 'JAR / DEX 蜘蛛源可运行（JRE 17 + dex2jar）'
@@ -610,7 +609,6 @@ class _ArmBridgeTileState extends State<_ArmBridgeTile> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    _installed
                     _runtimeLocationHint(
                       _installed
                           ? '加固壳（Guard / DexNative）源可解包（unidbg 0.9.9 · dynarmic）'
@@ -834,7 +832,6 @@ class _PythonRuntimeTileState extends State<_PythonRuntimeTile> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    _installed
                     _runtimeLocationHint(
                       _installed
                           ? 'PY 蜘蛛源可运行（Python 3.11 + requests/lxml）'
