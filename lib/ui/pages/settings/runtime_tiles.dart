@@ -1,5 +1,9 @@
 part of '../settings_page.dart';
 
+/// 直连模式下告诉用户运行时就在安装目录里，没有 userdata 副本。
+String _runtimeLocationHint(String base) =>
+    BundledRuntime.directMode ? '$base（直连安装目录 runtime，无 userdata 副本）' : base;
+
 class _MpvExtensionTile extends StatefulWidget {
   const _MpvExtensionTile();
 
@@ -381,8 +385,11 @@ class _JvmRuntimeTileState extends State<_JvmRuntimeTile> {
                   const SizedBox(height: 2),
                   Text(
                     _installed
-                        ? 'JAR / DEX 蜘蛛源可运行（JRE 17 + dex2jar）'
-                        : '首次使用 .jar 蜘蛛时按需下载（约 85 MB），不占用安装包体积',
+                    _runtimeLocationHint(
+                      _installed
+                          ? 'JAR / DEX 蜘蛛源可运行（JRE 17 + dex2jar）'
+                          : '首次使用 .jar 蜘蛛时按需下载（约 85 MB），不占用安装包体积',
+                    ),
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.onSurface.withValues(
                         alpha: 0.55,
@@ -604,8 +611,11 @@ class _ArmBridgeTileState extends State<_ArmBridgeTile> {
                   const SizedBox(height: 2),
                   Text(
                     _installed
-                        ? '加固壳（Guard / DexNative）源可解包（unidbg 0.9.9 · dynarmic）'
-                        : '加固壳源首次调用时解包一次（约 39 MB），之后走纯 Java 快路径',
+                    _runtimeLocationHint(
+                      _installed
+                          ? '加固壳（Guard / DexNative）源可解包（unidbg 0.9.9 · dynarmic）'
+                          : '加固壳源首次调用时解包一次（约 39 MB），之后走纯 Java 快路径',
+                    ),
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.onSurface.withValues(
                         alpha: 0.55,
@@ -825,8 +835,11 @@ class _PythonRuntimeTileState extends State<_PythonRuntimeTile> {
                   const SizedBox(height: 2),
                   Text(
                     _installed
-                        ? 'PY 蜘蛛源可运行（Python 3.11 + requests/lxml）'
-                        : '首次使用 .py 蜘蛛时按需下载（约 20 MB），不占用安装包体积',
+                    _runtimeLocationHint(
+                      _installed
+                          ? 'PY 蜘蛛源可运行（Python 3.11 + requests/lxml）'
+                          : '首次使用 .py 蜘蛛时按需下载（约 20 MB），不占用安装包体积',
+                    ),
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.onSurface.withValues(
                         alpha: 0.55,
