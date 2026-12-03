@@ -289,6 +289,17 @@ class _PlayerPageState extends State<PlayerPage>
   /// 自动换线正在异步释放旧 controller；手动切换前也要等它完成。
   Future<void>? _controllerDisposePending;
 
+  /// 安卓播放页垂直滑动手势（同步上游）：左半屏调系统亮度、右半屏调播放器音量。
+  /// 复用 sleep_inhibitor 通道，与上游保持一致。
+  static const MethodChannel _androidDeviceChannel = MethodChannel(
+    'com.kniephos.kniephos/sleep_inhibitor',
+  );
+  String? _verticalDragMode;
+  double? _androidBrightness;
+  bool _brightnessOverridden = false;
+  bool _brightnessHudVisible = false;
+  Timer? _brightnessHudTimer;
+
   /// 滚轮调音量的落盘防抖：连续滚动时只在停下后写一次播放设置。
   Timer? _volumeWheelTimer;
 
@@ -489,6 +500,10 @@ class _PlayerPageState extends State<PlayerPage>
       // 让右下角全屏按钮的图标与真实状态一致：首次点击即为「退出全屏」，
       // 有可见变化；否则按钮显示「进入全屏」却只是重复设置沉浸，看着像失灵。
       _fullscreen = true;
+    }
+    // 同步上游：安卓读取系统亮度，供左半屏垂直滑动调亮度用。
+    if (_isAndroid) {
+      unawaited(_syncAndroidDeviceState());
     }
     BossKeyService.instance.bindPlayer(
       this,
@@ -1706,6 +1721,146 @@ class _PlayerPageState extends State<PlayerPage>
 
   bool get _isDesktop => !kIsWeb && !_isMobile;
 
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  /// 同步上游：进入播放器时读取系统亮度，供左半屏滑动调亮度用。
+  Future<void> _syncAndroidDeviceState() async {
+    if (!_isAndroid) return;
+    try {
+      final brightness = await _androidDeviceChannel.invokeMethod<num>(
+        'getScreenBrightness',
+      );
+      if (brightness != null && brightness >= 0) {
+        _androidBrightness = brightness.toDouble().clamp(0.01, 1.0);
+      }
+    } catch (_) {}
+  }
+
+  void _onVerticalDragStart(DragStartDetails details) {
+    if (!_isAndroid) return;
+    final size = MediaQuery.sizeOf(context);
+    final padding = MediaQuery.paddingOf(context);
+    // 有意避开系统栏手势区，避免与系统返回或下拉通知栏冲突。
+    final topGuard = padding.top + 32 > 48 ? padding.top + 32 : 48.0;
+    final bottomGuard = padding.bottom + 32 > 48 ? padding.bottom + 32 : 48.0;
+    final dy = details.globalPosition.dy;
+    if (dy < topGuard || dy > size.height - bottomGuard) {
+      _verticalDragMode = null;
+      return;
+    }
+    _verticalDragMode = details.globalPosition.dx < size.width / 2
+        ? 'brightness'
+        : 'volume';
+    if (_verticalDragMode == 'brightness' && _androidBrightness == null) {
+      unawaited(_syncAndroidDeviceState());
+    }
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    if (!_isAndroid || _verticalDragMode == null) return;
+    final size = MediaQuery.sizeOf(context);
+    final padding = MediaQuery.paddingOf(context);
+    final usableHeight = size.height - padding.top - padding.bottom;
+    if (usableHeight <= 0) return;
+    final delta = -details.delta.dy / (usableHeight * 0.65);
+    if (delta == 0) return;
+    if (_verticalDragMode == 'brightness') {
+      final cur = _androidBrightness;
+      if (cur == null) return;
+      final next = (cur + delta).clamp(0.01, 1.0).toDouble();
+      _androidBrightness = next;
+      _brightnessOverridden = true;
+      unawaited(
+        _androidDeviceChannel.invokeMethod<void>('setScreenBrightness', next),
+      );
+      _flashBrightnessHud();
+    } else if (_verticalDragMode == 'volume') {
+      unawaited(_setVolume(_volume + delta));
+      _flashVolumeHud();
+    }
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) => _finishVerticalDrag();
+
+  void _onVerticalDragCancel() => _finishVerticalDrag();
+
+  void _finishVerticalDrag() {
+    final mode = _verticalDragMode;
+    _verticalDragMode = null;
+    if (mode == 'volume' && mounted) {
+      unawaited(_setVolume(_volume, persist: true));
+    }
+  }
+
+  void _flashBrightnessHud() {
+    _brightnessHudTimer?.cancel();
+    if (mounted) {
+      setState(() => _brightnessHudVisible = true);
+    }
+    _brightnessHudTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) setState(() => _brightnessHudVisible = false);
+    });
+  }
+
+  Widget _androidBrightnessHud() {
+    if (!_isAndroid) return const SizedBox.shrink();
+    final value = (_androidBrightness ?? 0.5).clamp(0.0, 1.0);
+    final icon = value < 0.35
+        ? Icons.brightness_low_rounded
+        : (value < 0.7
+              ? Icons.brightness_medium_rounded
+              : Icons.brightness_high_rounded);
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 110,
+      child: Center(
+        child: IgnorePointer(
+          child: AnimatedOpacity(
+            opacity: _brightnessHudVisible ? 1 : 0,
+            duration: const Duration(milliseconds: 160),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.62),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, color: Colors.white, size: 18),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 132,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: value,
+                        minHeight: 4,
+                        backgroundColor: Colors.white24,
+                        valueColor: const AlwaysStoppedAnimation(Colors.white),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    '${(value * 100).round()}%',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _toggleAlwaysOnTop() async {
     if (!_isDesktop) return;
     final next = !_alwaysOnTop;
@@ -1798,6 +1953,13 @@ class _PlayerPageState extends State<PlayerPage>
     unawaited(setAppWindowAlwaysOnTop(false));
     _volumeWheelTimer?.cancel();
     _volumeHudTimer?.cancel();
+    // 同步上游：离开播放器时恢复系统亮度（撤销本次会话的亮度覆盖）。
+    _brightnessHudTimer?.cancel();
+    if (_isAndroid && _brightnessOverridden) {
+      unawaited(
+        _androidDeviceChannel.invokeMethod<void>('setScreenBrightness', -1.0),
+      );
+    }
     _fsAnim.dispose();
     _controller?.removeListener(_onPlayerValue);
     _controller?.dispose();
@@ -2443,6 +2605,11 @@ class _PlayerPageState extends State<PlayerPage>
                 // 默认的 deferToChild 会导致单击落空、无法唤出控制栏返回。
                 behavior: HitTestBehavior.opaque,
                 onTap: _toggleControls,
+                // 安卓垂直滑动：左半屏调亮度、右半屏调音量（同步上游）。
+                onVerticalDragStart: _isAndroid ? _onVerticalDragStart : null,
+                onVerticalDragUpdate: _isAndroid ? _onVerticalDragUpdate : null,
+                onVerticalDragEnd: _isAndroid ? _onVerticalDragEnd : null,
+                onVerticalDragCancel: _isAndroid ? _onVerticalDragCancel : null,
                 onLongPressStart: (_) => _startHoldRate(),
                 onLongPressEnd: (_) => _endHoldRate(),
                 onLongPressCancel: _endHoldRate,
@@ -2545,6 +2712,7 @@ class _PlayerPageState extends State<PlayerPage>
                         ),
                       ),
                     ),
+                    _androidBrightnessHud(),
                     if (_detailsVisible && !_mini) _detailsOverlay(context),
                   ],
                 ),

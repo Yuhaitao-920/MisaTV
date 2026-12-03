@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -110,6 +111,34 @@ class MainActivity : FlutterActivity() {
                         } catch (t: Throwable) {
                             result.error("EXPORT_FAILED", t.message ?: t.toString(), null)
                         }
+                    }
+                    // 同步上游：播放页垂直滑动调亮度所需的原生方法。
+                    "getScreenBrightness" -> {
+                        val current = window.attributes.screenBrightness
+                        val brightness = if (current >= 0f) {
+                            current.toDouble()
+                        } else {
+                            try {
+                                val raw = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                                (raw.coerceIn(0, 255) / 255.0)
+                            } catch (_: Throwable) {
+                                0.5
+                            }
+                        }
+                        result.success(brightness.coerceIn(0.0, 1.0))
+                    }
+                    "setScreenBrightness" -> {
+                        val value = (call.arguments as? Number)?.toFloat() ?: -1f
+                        runOnUiThread {
+                            val lp = window.attributes
+                            lp.screenBrightness = if (value < 0f) {
+                                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                            } else {
+                                value.coerceIn(0.0f, 1.0f)
+                            }
+                            window.attributes = lp
+                        }
+                        result.success(null)
                     }
                     else -> result.notImplemented()
                 }
