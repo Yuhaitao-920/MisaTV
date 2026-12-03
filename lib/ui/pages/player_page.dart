@@ -2959,8 +2959,14 @@ class _PlayerPageState extends State<PlayerPage>
                   ),
                 ],
               ),
-            Row(
-              children: [
+            // 控制条按可用宽度自适应（同步上游 a2d9bc0c）：宽屏原样铺开，
+            // 窄屏（分屏 / 小窗口）收起文字标签只留图标，配合下方 Wrap 自动换行，
+            // 让一排按钮不再把窗口最小宽度顶到 920、从而支持 Windows 分屏。
+            LayoutBuilder(
+              builder: (context, barConstraints) {
+                final compact = barConstraints.maxWidth < 1000;
+                return Row(
+                  children: [
                 if (!_live)
                   IconButton(
                     tooltip: '上一集',
@@ -3035,6 +3041,7 @@ class _PlayerPageState extends State<PlayerPage>
                                 label: '弹幕',
                                 active: _danmakuEnabled,
                                 onTap: _toggleDanmaku,
+                                compact: compact,
                                 onLongPress: _showDanmakuPanel,
                               ),
                             ),
@@ -3044,6 +3051,7 @@ class _PlayerPageState extends State<PlayerPage>
                               label: '字幕',
                               active: _subtitleStatus.isNotEmpty,
                               onTap: _showSubtitlePanel,
+                              compact: compact,
                             ),
                           // 多音轨的视频直接给入口，不用再进「播放设置」里翻。
                           if (_mdkEnabled && !_live && _audioOptions.length > 1)
@@ -3051,6 +3059,7 @@ class _PlayerPageState extends State<PlayerPage>
                               icon: Icons.graphic_eq_rounded,
                               label: '音轨',
                               onTap: _showAudioTracks,
+                              compact: compact,
                             ),
                           if (!_live)
                             Tooltip(
@@ -3060,6 +3069,7 @@ class _PlayerPageState extends State<PlayerPage>
                                 label: '跳过',
                                 active: _skipIntro > 0 || _skipOutro > 0,
                                 onTap: _showSkipSettings,
+                                compact: compact,
                               ),
                             ),
                           _barAction(
@@ -3067,6 +3077,7 @@ class _PlayerPageState extends State<PlayerPage>
                             label: '详情',
                             active: _detailsVisible,
                             onTap: _toggleDetails,
+                            compact: compact,
                             onLongPress: _showDetailsSettings,
                           ),
                           if (!kIsWeb)
@@ -3075,6 +3086,7 @@ class _PlayerPageState extends State<PlayerPage>
                               label: _useMpv ? 'mpv' : '内置',
                               active: _useMpv,
                               onTap: _togglePlaybackKernel,
+                              compact: compact,
                             ),
                           IconButton(
                             tooltip: '播放设置（画面比例 / 音轨 / 下载）',
@@ -3106,13 +3118,15 @@ class _PlayerPageState extends State<PlayerPage>
                                 color: Colors.white70,
                                 size: 18,
                               ),
-                              label: const Text(
-                                'MPV',
-                                style: TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 12,
-                                ),
-                              ),
+                              label: compact
+                                  ? const SizedBox.shrink()
+                                  : const Text(
+                                      'MPV',
+                                      style: TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                      ),
+                                    ),
                             ),
                           TextButton.icon(
                             onPressed: _showSpeed,
@@ -3126,13 +3140,15 @@ class _PlayerPageState extends State<PlayerPage>
                               color: Colors.white70,
                               size: 18,
                             ),
-                            label: Text(
-                              '${_rate.toStringAsFixed(_rate % 1 == 0 ? 0 : 2)}x',
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 12,
-                              ),
-                            ),
+                            label: compact
+                                ? const SizedBox.shrink()
+                                : Text(
+                                    '${_rate.toStringAsFixed(_rate % 1 == 0 ? 0 : 2)}x',
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 12,
+                                    ),
+                                  ),
                           ),
                           if (!_live)
                             TextButton.icon(
@@ -3147,13 +3163,15 @@ class _PlayerPageState extends State<PlayerPage>
                                 color: Colors.white70,
                                 size: 18,
                               ),
-                              label: const Text(
-                                '流转',
-                                style: TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 12,
-                                ),
-                              ),
+                              label: compact
+                                  ? const SizedBox.shrink()
+                                  : const Text(
+                                      '流转',
+                                      style: TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                      ),
+                                    ),
                             ),
                           IconButton(
                             tooltip: '全屏（F / Enter）',
@@ -3168,7 +3186,9 @@ class _PlayerPageState extends State<PlayerPage>
                     ],
                   ),
                 ),
-              ],
+                  ],
+              );
+              },
             ),
           ],
         ),
@@ -3197,12 +3217,16 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   /// 底栏的文字按钮（支持长按，「详情」靠长按打开自定义面板）。
+  ///
+  /// [compact] 为真时只画图标：窄窗口 / 分屏下把横向空间让出来（同步上游
+  /// a2d9bc0c：控制条可伸缩，窗口最小宽度才能降到 420 支持 Windows 分屏）。
   Widget _barAction({
     required IconData icon,
     required String label,
     required VoidCallback onTap,
     VoidCallback? onLongPress,
     bool active = false,
+    bool compact = false,
   }) {
     final color = active ? Colors.white : Colors.white70;
     return InkWell(
@@ -3210,13 +3234,15 @@ class _PlayerPageState extends State<PlayerPage>
       onTap: onTap,
       onLongPress: onLongPress,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 5, vertical: 8),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, color: color, size: 16),
-            const SizedBox(width: 3),
-            Text(label, style: TextStyle(color: color, fontSize: 11)),
+            if (!compact) ...[
+              const SizedBox(width: 3),
+              Text(label, style: TextStyle(color: color, fontSize: 11)),
+            ],
           ],
         ),
       ),
