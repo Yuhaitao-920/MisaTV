@@ -15,6 +15,8 @@ class _MpvExtensionTileState extends State<_MpvExtensionTile> {
   bool _loading = true;
   bool _installed = false;
   bool _busy = false;
+  bool _checkingUpdate = false;
+  bool _hasUpdate = false;
   String? _error;
   MpvProgress? _progress;
   Map<String, String> _meta = const {};
@@ -34,6 +36,21 @@ class _MpvExtensionTileState extends State<_MpvExtensionTile> {
       _meta = meta;
       _loading = false;
     });
+    // 只在设置项可见时静默检查更新，不弹窗、不强制更新。
+    unawaited(_checkUpdate());
+  }
+
+  Future<void> _checkUpdate() async {
+    if (_checkingUpdate || !_installed) return;
+    _checkingUpdate = true;
+    try {
+      final has = await MpvExtension.instance.hasUpdate;
+      if (mounted) setState(() => _hasUpdate = has);
+    } catch (_) {
+      // 检查失败就当没有更新，不打扰用户
+    } finally {
+      _checkingUpdate = false;
+    }
   }
 
   Future<void> _install() async {
@@ -50,6 +67,7 @@ class _MpvExtensionTileState extends State<_MpvExtensionTile> {
       );
       await _refresh();
       if (!mounted) return;
+      setState(() => _hasUpdate = false);
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Yaozhi MPV 扩展安装完成')));
     } catch (e) {
@@ -85,6 +103,7 @@ class _MpvExtensionTileState extends State<_MpvExtensionTile> {
     try {
       await MpvExtension.instance.remove();
       await _refresh();
+      if (mounted) setState(() => _hasUpdate = false);
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     } finally {
@@ -180,7 +199,14 @@ class _MpvExtensionTileState extends State<_MpvExtensionTile> {
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
             else if (_installed)
-              TextButton(onPressed: _remove, child: const Text('删除'))
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_hasUpdate)
+                    TextButton(onPressed: _install, child: const Text('更新')),
+                  TextButton(onPressed: _remove, child: const Text('删除')),
+                ],
+              )
             else
               FilledButton.tonal(onPressed: _install, child: const Text('下载')),
           ],
