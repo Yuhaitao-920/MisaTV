@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""TV 精简版：把字体裁到只剩 MiSans-Regular。
+"""精简字体：TV 版不打包 MiSans；Android 全功能版可用环境变量只留 Regular。
+
+用法（在仓库根目录）：
+    python3 tool/trim_fonts_for_tv.py                    # TV：全部移除
+    MISA_KEEP_FONT_WEIGHT=400 python3 tool/trim_fonts_for_tv.py  # Android：只留 Regular
 
 为什么需要这个脚本（而不是在 workflow 里内联 sed / python）：
   1. **只删字体文件不改 pubspec 会直接构建失败**：
@@ -12,8 +16,6 @@
   3. workflow 里内联 heredoc 与 YAML 缩进容易互相干扰（已经踩过一次），
      独立脚本文件更清晰、也能在本地直接跑。
 
-用法（在仓库根目录）：
-    python3 tool/trim_fonts_for_tv.py
 """
 
 from __future__ import annotations
@@ -22,11 +24,12 @@ import os
 import re
 import sys
 
-# TV 版**完全不打包** MiSans：改用系统字体（AppTheme.fontFamily 在 TV 版返回
-# null，Flutter 走平台默认字体，中文由系统渲染，显示正常）。
-# 这样能省 5.3 MB —— 比只留一个 Regular 更彻底。
-KEEP_WEIGHT = None
-KEEP_FILE = None
+# 默认（TV）：完全不打包 MiSans，走系统字体，省 5.3 MB。
+# Android 全功能版设 MISA_KEEP_FONT_WEIGHT=400，只保留常规字重：
+# Medium/Bold 在移动端由 Flutter 合成，省约 2.3 MB 且不影响可读性。
+_KEEP = os.environ.get("MISA_KEEP_FONT_WEIGHT", "").strip()
+KEEP_WEIGHT = _KEEP or None
+KEEP_FILE = "MiSans-Regular.ttf" if _KEEP == "400" else None
 FONT_DIR = os.path.join("assets", "fonts")
 PUBSPEC = "pubspec.yaml"
 

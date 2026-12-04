@@ -141,6 +141,20 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      # 安卓端没有读取者的桌面资源与多余字重，构建前裁掉：
+      # - assets/jvm（桌面 JRE shim jar）/ assets/aria2（Windows aria2c.exe）
+      # - MiSans Medium/Bold（保留 Regular，粗体由 Flutter 合成）
+      # - windows-ca.pem（runner.py 只在 Windows 运行时生成；Android 用 Chaquopy cacert.pem）
+      - name: Trim unused assets for Android
+        env:
+          MISA_KEEP_FONT_WEIGHT: "400"
+        run: |
+          python3 tool/trim_fonts_for_tv.py
+          python3 tool/trim_assets_for_tv.py
+          rm -f assets/python_runner/windows-ca.pem
+          # pubspec 改过声明，刷新依赖清单后再构建。
+          flutter pub get
+
       - name: Analyze (non-blocking, report only)
         run: flutter analyze --no-fatal-infos || true
 
@@ -221,6 +235,13 @@ jobs:
             fi
           done
           test "$ok" -eq 1
+
+      - name: Report APK size
+        run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          size=$(stat -c%s "$apk")
+          echo "APK 大小: $((size / 1024 / 1024)) MB"
+          echo "### Android APK 体积：$((size / 1024 / 1024)) MB" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
