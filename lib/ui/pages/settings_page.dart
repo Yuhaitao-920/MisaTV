@@ -473,9 +473,15 @@ class SettingsPageState extends State<SettingsPage> {
                                 ],
                               ),
                               const SizedBox(height: 8),
-                              for (final profile in app.vodProfiles) ...[
+                              for (final profile
+                                  in app.standaloneVodProfiles) ...[
                                 _ProfileTile(profile: profile, app: app),
-                                if (profile != app.vodProfiles.last)
+                                if (profile != app.standaloneVodProfiles.last)
+                                  const SizedBox(height: 8),
+                              ],
+                              for (final group in app.depotGroups) ...[
+                                _DepotGroupTile(group: group, app: app),
+                                if (group != app.depotGroups.last)
                                   const SizedBox(height: 8),
                               ],
                             ],
@@ -1910,6 +1916,8 @@ class SettingsPageState extends State<SettingsPage> {
                               ),
                               contentPadding: EdgeInsets.zero,
                             ),
+                            const Divider(height: 24),
+                            _SpiderPoolSizeTile(app: app),
                           ],
                         ],
                       ),

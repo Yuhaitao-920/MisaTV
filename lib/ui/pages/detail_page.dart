@@ -64,6 +64,10 @@ class _DetailPageState extends State<DetailPage> {
   DoubanInfo? _douban;
   DoubanDetailExtra? _extra;
 
+  /// 小窗口详情页背景：优先用补图逻辑找到的高质量横图，失败再退回竖版封面。
+  String _backdropUrl = '';
+  String _backdropKey = '';
+
   /// 播放器正在打开（取链 / 压栈）：防止连续点击重复解析、打开多份。
   bool _opening = false;
   int _playSeq = 0;
@@ -108,6 +112,30 @@ class _DetailPageState extends State<DetailPage> {
       }
     }
     return app.activeSite;
+  }
+
+  /// 详情页展示名：detailContent 只返回目录时，detail.name 可能是第一个目录名，
+  /// 回落到用户点击的资源名。fork 的 VodDetail 无 folders 字段，只保留名称回落。
+  String _displayNameOf(VodDetail detail) {
+    final itemName = widget.item.name.trim();
+    final name = detail.name.trim();
+    return name.isNotEmpty ? name : itemName;
+  }
+
+  Future<void> _loadBackdrop(String name, String year, String altTitle) async {
+    final title = name.trim();
+    if (title.isEmpty) return;
+    final key = '$title|$year|$altTitle';
+    if (key == _backdropKey) return;
+    _backdropKey = key;
+    final app = AppScope.of(context);
+    final url = await app.artworkService.backdrop(
+      title,
+      year: year,
+      altTitle: altTitle,
+    );
+    if (!mounted || key != _backdropKey) return;
+    setState(() => _backdropUrl = url ?? '');
   }
 
   Future<void> _load() async {
@@ -189,9 +217,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 豆瓣元数据：封面 / 简介 / 评分 / 相关推荐 / 影评。失败不影响选集与播放。
   Future<void> _loadDouban(VodDetail detail) async {
     final app = AppScope.of(context);
-    final name = detail.name.trim().isEmpty
-        ? widget.item.name.trim()
-        : detail.name.trim();
+    final name = _displayNameOf(detail);
     if (name.isEmpty) return;
     final info = await app.discoverService.loadInfo(name, year: detail.year);
     if (!mounted) return;
@@ -199,6 +225,8 @@ class _DetailPageState extends State<DetailPage> {
       setState(() => _douban = info);
       unawaited(_loadEpisodeStills(detail));
     }
+    // 补图：拿到豆瓣原名后异步解析横图背景，失败不影响选集与播放。
+    unawaited(_loadBackdrop(name, detail.year, info?.originalTitle ?? ''));
     final extra = await app.discoverService.loadDetailExtra(
       name,
       year: detail.year,
@@ -1843,12 +1871,16 @@ class _DetailPageState extends State<DetailPage> {
       body: Stack(
         children: [
           _Backdrop(
-            image: doubanImageDisplayUrl(backdropImage),
-            headers: isDoubanImageUrl(backdropImage)
+            image: _backdropUrl.isNotEmpty
+                ? _backdropUrl
+                : doubanImageDisplayUrl(backdropImage),
+            headers: _backdropUrl.isNotEmpty
                 ? const <String, String>{}
-                : (detail != null && backdropImage == detail.cleanPic
-                      ? detail.picHeaders
-                      : widget.item.picHeaders),
+                : (isDoubanImageUrl(backdropImage)
+                      ? const <String, String>{}
+                      : (detail != null && backdropImage == detail.cleanPic
+                            ? detail.picHeaders
+                            : widget.item.picHeaders)),
           ),
           SafeArea(
             child: Column(

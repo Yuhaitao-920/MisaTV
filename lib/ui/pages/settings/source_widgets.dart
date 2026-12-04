@@ -1374,6 +1374,113 @@ class _RowIconButton extends StatelessWidget {
   }
 }
 
+class _DepotGroupTile extends StatelessWidget {
+  const _DepotGroupTile({required this.group, required this.app});
+
+  final ConfigDepotGroup group;
+  final AppState app;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final activeInside = app.activeProfile?.depotId == group.id;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: activeInside
+              ? theme.colorScheme.primary.withValues(alpha: 0.4)
+              : theme.dividerColor,
+        ),
+      ),
+      child: ExpansionTile(
+        initiallyExpanded: activeInside,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        collapsedShape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        leading: Icon(
+          Icons.account_tree_rounded,
+          color: theme.colorScheme.primary,
+        ),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                group.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            if (group.url.isNotEmpty)
+              _RowIconButton(
+                icon: Icons.refresh_rounded,
+                tooltip: '刷新仓库列表',
+                onPressed: () => _refresh(context),
+              ),
+            _RowIconButton(
+              icon: Icons.delete_outline_rounded,
+              tooltip: '删除多仓',
+              onPressed: () => _delete(context),
+            ),
+          ],
+        ),
+        subtitle: Text(
+          '${group.children.length} 个子仓 · ${group.loadedCount} 已加载'
+          '${activeInside ? ' · 当前子仓在此' : ''}',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.66),
+          ),
+        ),
+        children: [
+          for (final child in group.children)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: _ProfileTile(profile: child, app: app),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _refresh(BuildContext context) async {
+    try {
+      final outcome = await app.refreshDepot(group.id);
+      if (!context.mounted) return;
+      _settingsSnack(
+        context,
+        '已刷新多仓「${group.name}」：当前子仓 ${outcome.profile.name}',
+      );
+    } catch (e) {
+      if (context.mounted) _settingsSnack(context, '刷新多仓失败：$e');
+    }
+  }
+
+  Future<void> _delete(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('删除多仓「${group.name}」？'),
+        content: Text('将删除本机保存的 ${group.children.length} 个子仓档案，不影响源站。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await app.removeDepot(group.id);
+  }
+}
+
 class _ProfileTile extends StatelessWidget {
   const _ProfileTile({
     required this.profile,
