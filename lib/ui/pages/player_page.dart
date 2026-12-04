@@ -2626,14 +2626,29 @@ class _PlayerPageState extends State<PlayerPage>
     final positionMs = _position.inMilliseconds;
     final nextUseMpv = !app.playerSettings.useEmbeddedMpv;
     AppLog.i('player', '切换播放内核 -> ${nextUseMpv ? '内嵌 libmpv' : '内置'} pos=${positionMs}ms');
-    await app.setPlayerSettings(
-      app.playerSettings.copyWith(useEmbeddedMpv: nextUseMpv),
+    // 内存里的 playerSettings 已同步更新，落盘不必挡住切换（避免卡一下）。
+    unawaited(
+      app.setPlayerSettings(
+        app.playerSettings.copyWith(useEmbeddedMpv: nextUseMpv),
+      ),
     );
     if (!mounted) return;
     // 记住进度：重开时从当前位置接续（未开启记忆进度的会话用 0）。
     final startMs = app.playerSettings.rememberProgress && !_ephemeral ? positionMs : 0;
+    // 同一集只是换内核，地址没变：复用已解析的播放结果，跳过一遍蜘蛛取链
+    // （日志里这一段约 0.3 秒，用户感知为切换卡顿）。
+    final cached = _currentPlay;
+    final useCached =
+        cached != null && _currentPlayIndex == _index && cached.playable;
+    if (useCached) {
+      AppLog.i('player', '切换内核复用已解析地址，跳过重新取链');
+    }
     _toast(nextUseMpv ? '已切换到内嵌 mpv' : '已切换到内置播放器');
-    await _openEpisode(index: _index, startMs: startMs);
+    await _openEpisode(
+      index: _index,
+      startMs: startMs,
+      play: useCached ? cached : null,
+    );
   }
 
   Future<void> _openWithMpv() async {
