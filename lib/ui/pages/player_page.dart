@@ -2635,13 +2635,23 @@ class _PlayerPageState extends State<PlayerPage>
     if (!mounted) return;
     // 记住进度：重开时从当前位置接续（未开启记忆进度的会话用 0）。
     final startMs = app.playerSettings.rememberProgress && !_ephemeral ? positionMs : 0;
-    // 同一集只是换内核，地址没变：复用已解析的播放结果，跳过一遍蜘蛛取链
-    // （日志里这一段约 0.3 秒，用户感知为切换卡顿）。
+    // 同一集只是换内核：普通直链无状态，复用已解析结果跳过一遍蜘蛛取链
+    // （日志里这一段约 0.3 秒）。但网盘分片流（本机 /chunk、/proxy）是 JAR 壳
+    // 维护的**有状态取流会话**：旧内核 dispose 后壳侧会话的分片缓存被回收，
+    // 新内核复用同一 URL 只能边播边等分片，表现为「切换后播放卡顿」。
+    // 这类地址必须重新走 playerContent 拿一条新会话（回退到逐次取链的行为）。
     final cached = _currentPlay;
-    final useCached =
-        cached != null && _currentPlayIndex == _index && cached.playable;
+    final cachedUrl = cached?.url ?? '';
+    final isStatefulChunk =
+        cachedUrl.contains('/chunk') || cachedUrl.contains('/proxy');
+    final useCached = cached != null &&
+        _currentPlayIndex == _index &&
+        cached.playable &&
+        !isStatefulChunk;
     if (useCached) {
       AppLog.i('player', '切换内核复用已解析地址，跳过重新取链');
+    } else if (isStatefulChunk) {
+      AppLog.i('player', '切换内核：网盘分片流重新取链，重建取流会话');
     }
     _toast(nextUseMpv ? '已切换到内嵌 mpv' : '已切换到内置播放器');
     await _openEpisode(
