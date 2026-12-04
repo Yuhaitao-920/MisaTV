@@ -29,6 +29,7 @@ import '../widgets/player_overlay_settings.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/volume_hud.dart';
 import '../widgets/volume_sheet.dart';
+import '../widgets/watch_party_panel.dart';
 import '../../services/drive/drive_line_hint.dart';
 import '../../services/dlna/dlna.dart';
 import '../../services/download/video_download_service.dart';
@@ -93,6 +94,7 @@ class PlayerSession {
     this.initialPlay,
     this.startPositionMs = 0,
     this.ephemeral = false,
+    this.loadFullDetail,
   });
 
   final VodDetail detail;
@@ -108,6 +110,9 @@ class PlayerSession {
   /// 临时会话（WebDAV 目录 / 磁力流等不属于订阅源的直链）：
   /// 不写观看历史、不记跳过片头片尾 —— 这些记录在收藏页无法恢复。
   final bool ephemeral;
+
+  /// 快速起播时只带当前一集；播放器在后台补全完整选集。
+  final Future<VodDetail?> Function()? loadFullDetail;
 }
 
 class PlayerPage extends StatefulWidget {
@@ -340,6 +345,9 @@ class _PlayerPageState extends State<PlayerPage>
   bool _partyMediaDriveNotified = false;
   int _partyMediaAppliedSeq = 0;
 
+  /// 一起看：已消费的远端状态序号，避免同一条暂停 / 拖动被重复应用。
+  int _partyActionAppliedSeq = 0;
+
   /// 播放器「详情」悬浮层开关与每秒刷新时钟 / 网速的计时器。
   bool _detailsVisible = false;
   Timer? _detailsTimer;
@@ -472,6 +480,14 @@ class _PlayerPageState extends State<PlayerPage>
     }
     _opened = true;
     _app = AppScope.of(context);
+    // 观众从「一起看」面板自动打开房主地址时，首播已经是共享媒体：
+    // 标记为已消费，避免 _onPartyUpdate 再弹一次取链。
+    final shared = _app.watchParty.sharedMedia;
+    if (!_app.watchParty.hosting &&
+        shared != null &&
+        widget.session.initialPlay?.url == shared.url) {
+      _partyMediaAppliedSeq = _app.watchParty.sharedMediaSeq;
+    }
     // 安卓端：用户开启 FFmpeg 内核时让 fvp 接管 video_player（桌面端已在启动处注册）。
     _ensureFvp();
     // 设置里的全局无痕模式：本次播放默认就不写历史 / 进度。
@@ -479,6 +495,8 @@ class _PlayerPageState extends State<PlayerPage>
     _ephemeral = _ephemeral || _app.playerSettings.incognito;
     if (!_partyBound) {
       _partyBound = true;
+      // 进播放器之前发生过的房间动作不再回放，只消费绑定之后的新状态。
+      _partyActionAppliedSeq = _app.watchParty.remoteStateSeq;
       _app.watchParty.addListener(_onPartyUpdate);
     }
     _lastAppliedBufferMin = _app.playerSettings.bufferMinSec;
@@ -525,13 +543,53 @@ class _PlayerPageState extends State<PlayerPage>
     // 「详情」开关跨启动记忆：上次开着就继续开，关掉也保持关闭。
     _detailsVisible = _app.playerSettings.overlayVisible;
     if (_detailsVisible) _startDetailsTimer();
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => _openEpisode(
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _openEpisode(
         index: widget.session.episodeIndex,
         play: widget.session.initialPlay,
         startMs: widget.session.startPositionMs,
-      ),
-    );
+      );
+      // 首播已经用「当前一集」发起取链后再补全选集：提前替换 _episodes
+      // 会让在途的 _openEpisode 用错下标。
+      if (mounted && widget.session.loadFullDetail != null) {
+        unawaited(_hydrateDetailFromSession());
+      }
+    });
+  }
+
+  /// 后台补全历史快速起播时的完整选集。
+  Future<void> _hydrateDetailFromSession() async {
+    final loader = widget.session.loadFullDetail;
+    if (loader == null) return;
+    final siteAtStart = _site.key;
+    final flagAtStart = _flag;
+    final episodeAtStart = episodeSignature(_episodeName);
+    VodDetail? full;
+    try {
+      full = await loader();
+    } catch (e) {
+      AppLog.w('player', '历史续播补全选集失败（保持单集）', e);
+      return;
+    }
+    if (!mounted || full == null) return;
+    final detail = full;
+    // 用户已经切线路 / 切集 / 换源：不要用旧详情把选择覆盖回去。
+    if (_site.key != siteAtStart ||
+        _flag != flagAtStart ||
+        episodeSignature(_episodeName) != episodeAtStart) {
+      return;
+    }
+    if (!detail.flags.contains(_flag)) return;
+    final episodes = detail.episodeList(_flag);
+    if (episodes.length <= 1) return;
+    final index = matchEpisodeIndex(episodes, _episodeName, _index);
+    if (index < 0) return;
+    setState(() {
+      _detail = detail;
+      _episodes = episodes;
+      _index = index;
+    });
+    AppLog.i('player', '历史续播已补全选集 ${episodes.length} 集 flag=$_flag');
   }
 
   void _onPlayerValue() {
@@ -1534,6 +1592,13 @@ class _PlayerPageState extends State<PlayerPage>
     if (value == null) return;
     if (value.isPlaying) {
       unawaited(_activePause());
+      // 一起看：观众的暂停会同步给房主；继续播放不上报，由房主决定何时恢复。
+      unawaited(
+        _publishPartyAction(
+          positionSeconds: value.position.inMilliseconds / 1000.0,
+          paused: true,
+        ),
+      );
     } else {
       unawaited(_activePlay());
     }
@@ -1564,7 +1629,7 @@ class _PlayerPageState extends State<PlayerPage>
     var target = value.position + delta;
     if (target < Duration.zero) target = Duration.zero;
     if (total > Duration.zero && target > total) target = total;
-    unawaited(_activeSeek(target));
+    _seekTo(target);
   }
 
   void _seekTo(Duration target) {
@@ -1576,6 +1641,13 @@ class _PlayerPageState extends State<PlayerPage>
     if (safe < Duration.zero) safe = Duration.zero;
     if (total > Duration.zero && safe > total) safe = total;
     unawaited(_activeSeek(safe));
+    // 一起看：观众拖动进度会同步给房主；播放 / 暂停状态按本地当下状态带上。
+    unawaited(
+      _publishPartyAction(
+        positionSeconds: safe.inMilliseconds / 1000.0,
+        paused: !(_playing || value.isPlaying),
+      ),
+    );
   }
 
   IconData get _volumeIcon {
@@ -3328,6 +3400,14 @@ class _PlayerPageState extends State<PlayerPage>
                               icon: Icons.graphic_eq_rounded,
                               label: '音轨',
                               onTap: _showAudioTracks,
+                              compact: compact,
+                            ),
+                          if (_app.watchParty.active)
+                            _barAction(
+                              icon: Icons.groups_rounded,
+                              label: '一起看',
+                              active: true,
+                              onTap: _showPartyPanel,
                               compact: compact,
                             ),
                           if (!_live)
