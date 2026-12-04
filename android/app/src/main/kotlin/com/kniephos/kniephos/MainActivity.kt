@@ -1,6 +1,8 @@
 package com.kniephos.kniephos
 
 import android.content.ContentValues
+import android.content.Context
+import android.media.AudioManager
 import android.os.Build
 import android.os.Environment
 import android.os.Looper
@@ -12,6 +14,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -139,6 +142,27 @@ class MainActivity : FlutterActivity() {
                             window.attributes = lp
                         }
                         result.success(null)
+                    }
+                    // 播放页右半屏垂直滑动直接调系统媒体音量（与物理音量键同一通道）。
+                    "getMediaVolume" -> {
+                        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        val max = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
+                        val current = audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                        result.success(
+                            mapOf(
+                                "current" to (current.toDouble() / max),
+                                "max" to max,
+                            ),
+                        )
+                    }
+                    "setMediaVolume" -> {
+                        val value = (call.arguments as? Number)?.toDouble() ?: 0.0
+                        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        val max = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
+                        val target = (value.coerceIn(0.0, 1.0) * max).roundToInt().coerceIn(0, max)
+                        audio?.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                        val applied = audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: target
+                        result.success(applied.toDouble() / max)
                     }
                     else -> result.notImplemented()
                 }

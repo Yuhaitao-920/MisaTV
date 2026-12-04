@@ -161,6 +161,8 @@ class _PlayerPageState extends State<PlayerPage>
       _useMpv ? (_mpvSession?.seekTo(pos) ?? Future<void>.value()) : (_controller?.seekTo(pos) ?? Future<void>.value());
   Future<void> _activeSetVolume(double v) =>
       _useMpv ? (_mpvSession?.setVolume(v) ?? Future<void>.value()) : (_controller?.setVolume(v) ?? Future<void>.value());
+  /// 安卓端音量交给系统媒体流，内核保持满增益，避免系统音量与内核增益叠加衰减。
+  double get _kernelStartVolume => _isAndroid ? 1.0 : _volume;
   Future<void> _activeSetRate(double r) =>
       _useMpv ? (_mpvSession?.setPlaybackSpeed(r) ?? Future<void>.value()) : (_controller?.setPlaybackSpeed(r) ?? Future<void>.value());
   bool get _hasActiveKernel => _useMpv ? _mpvSession != null : _controller != null;
@@ -305,6 +307,8 @@ class _PlayerPageState extends State<PlayerPage>
   );
   String? _verticalDragMode;
   double? _androidBrightness;
+  /// 安卓系统媒体音量（0–1），右半屏滑动以此为基准，避免反复拖拽时跳变。
+  double? _androidMediaVolume;
   bool _brightnessOverridden = false;
   bool _brightnessHudVisible = false;
   Timer? _brightnessHudTimer;
@@ -881,7 +885,7 @@ class _PlayerPageState extends State<PlayerPage>
         session.addListener(_onPlayerValue);
         await session.open(source.url, startPosition: Duration(milliseconds: effectiveStart));
         await session.setPlaybackSpeed(_rate);
-        await session.setVolume(_volume);
+        await session.setVolume(_kernelStartVolume);
         live = false;
         appliedStart = effectiveStart;
         AppLog.i('player', '内嵌 libmpv 内核已就绪 index=$index');
@@ -900,7 +904,7 @@ class _PlayerPageState extends State<PlayerPage>
         _applyBufferRange(controller);
         live = _detectLive(controller);
         await controller.setPlaybackSpeed(_rate);
-        await controller.setVolume(_volume);
+        await controller.setVolume(_kernelStartVolume);
         final durationMs = controller.value.duration.inMilliseconds;
         // 片头记录可能超过片长（换集后沿用旧设置）：越界就不跳。
         // 直播没有时间轴，不做起播跳转。
@@ -1656,12 +1660,30 @@ class _PlayerPageState extends State<PlayerPage>
     return Icons.volume_up_rounded;
   }
 
-  /// 调播放器自己的音量（0–1），`persist` 为 true 时写入播放设置。
+  /// 调音量（0–1）。安卓端直接调系统媒体音量（与音量键同一通道），
+  /// 否则滑动只改播放器内部增益，手机音量条和听感都不会变。
+  /// `persist` 为 true 时写入播放设置。
   Future<void> _setVolume(double value, {bool persist = false}) async {
     final volume = value.clamp(0.0, 1.0).toDouble();
     if (_volume > 0.001) _lastVolume = _volume;
     if (mounted) setState(() => _volume = volume);
-    await _activeSetVolume(volume);
+    if (_isAndroid) {
+      _androidMediaVolume = volume;
+      try {
+        final applied = await _androidDeviceChannel.invokeMethod<num>(
+          'setMediaVolume',
+          volume,
+        );
+        if (applied != null) {
+          _androidMediaVolume = applied.toDouble().clamp(0.0, 1.0);
+        }
+      } catch (_) {
+        // 原生通道不可用时退回播放器内部音量，保证手势仍有反馈。
+        await _activeSetVolume(volume);
+      }
+    } else {
+      await _activeSetVolume(volume);
+    }
     if (!persist) return;
     final app = _app;
     await app.setPlayerSettings(app.playerSettings.copyWith(volume: volume));
@@ -1706,7 +1728,9 @@ class _PlayerPageState extends State<PlayerPage>
     onChanged: (v) => _setVolume(v),
     onCommit: (v) => _setVolume(v, persist: true),
     onToggleMute: _toggleMute,
-    hint: '↑ / ↓ 以 5% 步进调节，M 静音；播放器音量与 Windows 系统音量互不影响。',
+    hint: _isAndroid
+        ? '右半屏上下滑动直接调系统媒体音量，与音量键一致；M 静音。'
+        : '↑ / ↓ 以 5% 步进调节，M 静音；播放器音量与 Windows 系统音量互不影响。',
   );
 
   /// 把 Android 系统状态栏/导航栏染成黑色，避免横屏时白色竖条（白边）。
@@ -1892,7 +1916,7 @@ class _PlayerPageState extends State<PlayerPage>
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  /// 同步上游：进入播放器时读取系统亮度，供左半屏滑动调亮度用。
+  /// 进入播放器时读取系统亮度与媒体音量，供左右半屏垂直滑动用。
   Future<void> _syncAndroidDeviceState() async {
     if (!_isAndroid) return;
     try {
@@ -1901,6 +1925,15 @@ class _PlayerPageState extends State<PlayerPage>
       );
       if (brightness != null && brightness >= 0) {
         _androidBrightness = brightness.toDouble().clamp(0.01, 1.0);
+      }
+    } catch (_) {}
+    try {
+      final media = await _androidDeviceChannel.invokeMethod<Map<dynamic, dynamic>>(
+        'getMediaVolume',
+      );
+      final current = media?['current'];
+      if (current is num) {
+        _androidMediaVolume = current.toDouble().clamp(0.0, 1.0);
       }
     } catch (_) {}
   }
@@ -1920,7 +1953,8 @@ class _PlayerPageState extends State<PlayerPage>
     _verticalDragMode = details.globalPosition.dx < size.width / 2
         ? 'brightness'
         : 'volume';
-    if (_verticalDragMode == 'brightness' && _androidBrightness == null) {
+    if ((_verticalDragMode == 'brightness' && _androidBrightness == null) ||
+        (_verticalDragMode == 'volume' && _androidMediaVolume == null)) {
       unawaited(_syncAndroidDeviceState());
     }
   }
@@ -1944,7 +1978,11 @@ class _PlayerPageState extends State<PlayerPage>
       );
       _flashBrightnessHud();
     } else if (_verticalDragMode == 'volume') {
-      unawaited(_setVolume(_volume + delta));
+      // 以系统媒体音量为基准累加，滑动过程不会被播放器内部增益抵消。
+      final next = ((_androidMediaVolume ?? _volume) + delta)
+          .clamp(0.0, 1.0)
+          .toDouble();
+      unawaited(_setVolume(next));
       _flashVolumeHud();
     }
   }
