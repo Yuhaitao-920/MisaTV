@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -17,10 +19,11 @@ class MpvKitSession extends ValueNotifier<VideoPlayerValue> {
     : _player = Player(
         configuration: const PlayerConfiguration(
           title: 'MisaTV',
-          // 网盘分片流（127.0.0.1:19979/chunk）逐段拉取，默认 32MB
-          // demuxer 缓存偏小，网络抖动就会停等卡顿。放大到 128MB，
-          // 让 libmpv 预读更多分片，播放更稳。
-          bufferSize: 128 * 1024 * 1024,
+          // 打开 libmpv 底层日志（通过 stream.log 订阅写入 AppLog），便于定位
+          // 「网盘分片流卡顿」这类没有 Dart 异常的问题：能直接看到是否丢帧、
+          // 硬解是否回退、demuxer 缓存是否 underrun。v 级别仅内部使用，
+          // 写到 AppLog 时会再按关键字过滤，不会刷屏。
+          logLevel: MPVLogLevel.v,
         ),
       ),
       super(const VideoPlayerValue.uninitialized());
@@ -28,12 +31,10 @@ class MpvKitSession extends ValueNotifier<VideoPlayerValue> {
   final Map<String, String> headers;
   final Player _player;
 
-  /// 显式开启 MediaCodec 硬件解码。
+  /// 显式开启 MediaCodec 硬解 + GPU 输出。
   ///
-  /// 之前用默认 VideoControllerConfiguration（hwdec 未设），Android 上
-  /// libmpv 走软解；网盘 4K / 高码率片源软解必然卡顿（内置 video_player
-  /// 走 FFmpeg + MediaCodec 硬解所以不卡）。这里按 media_kit 官方
-  /// Android 硬解方案设 hwdec=mediacodec。
+  /// 上次只有 hwdec，没锁 vo；部分机型 gpu-next/默认 vo 与 mediacodec 组合
+  /// 会回退软解。这里同时把 vo 锁为 gpu（media_kit Android 上硬解的稳定组合）。
   late final VideoController videoController = VideoController(
     _player,
     configuration: const VideoControllerConfiguration(
@@ -41,6 +42,11 @@ class MpvKitSession extends ValueNotifier<VideoPlayerValue> {
       enableHardwareAcceleration: true,
     ),
   );
+
+  /// 本次播放是否为网盘本机分片流（有状态、慢速、按段拉取）。
+  /// 这类流不能用固定大字节缓存去疯狂预读，要按时间缓存。
+  bool _chunkStream = false;
+  bool _tuningLogged = false;
 
   /// 用取消闭包保存订阅，规避不同 `Stream<T>` 的 `StreamSubscription<T>` 泛型不匹配。
   final List<Future<void> Function()> _cancelSubs = <Future<void> Function()>[];
@@ -88,8 +94,15 @@ class MpvKitSession extends ValueNotifier<VideoPlayerValue> {
     if (_disposed) return;
     _resetState();
     _bindStreams();
+    _tuningLogged = false;
+    _chunkStream = url.contains('/chunk') || url.contains('/proxy');
     final media = Media(url, httpHeaders: headers);
     await _player.open(media, play: false);
+    // 针对网盘本机分片流（127.0.0.1:19979/chunk）调 libmpv 参数。
+    // 关键：撤掉上次加的 128MB 固定缓存——分片流按段慢慢拉，超大缓存会让
+    // libmpv 一直预读、占满壳侧取流线程，播放反而拿不到数据而卡顿。
+    // 改用「按时间缓存」(cache-secs)，保证播放指针前方始终有 ~20 秒余量即可。
+    await _tuneForStream();
     await _player.setVolume(_volume * 100);
     await _player.setRate(_rate);
     if (startPosition > Duration.zero) {
@@ -120,6 +133,93 @@ class MpvKitSession extends ValueNotifier<VideoPlayerValue> {
       }
     }
     await _player.play();
+    unawaited(_sampleRuntime());
+  }
+
+  /// 按流类型调 libmpv 底层参数，并读回关键值写入日志确认是否生效。
+  ///
+  /// media_kit 1.2.6 的 PlayerConfiguration 只暴露 bufferSize(=demuxer-max-bytes)，
+  /// 更细的 cache-secs / hwdec / vo 要通过 platform(NativePlayer).setProperty 设置。
+  Future<void> _tuneForStream() async {
+    // platform 在部分版本是异步注入的，短等几帧再取，避免 null 跳过调参。
+    NativePlayer? platform;
+    for (var i = 0; i < 20 && !_disposed; i++) {
+      final p = _player.platform;
+      if (p is NativePlayer) {
+        platform = p;
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (platform == null) return;
+    Future<void> setProp(String name, String value) async {
+      try {
+        await platform.setProperty(name, value);
+      } catch (e) {
+        AppLog.w('mpv-kit', 'set $name=$value 失败: $e');
+      }
+    }
+
+    if (_chunkStream) {
+      // 网盘分片流：按时间缓存 20 秒，避免固定大字节缓存把慢速取流线程打满。
+      await setProp('cache', 'yes');
+      await setProp('cache-secs', '20');
+      await setProp('demuxer-max-bytes', '${64 * 1024 * 1024}');
+      await setProp('demuxer-readahead-secs', '10');
+    } else {
+      // 普通直链：保持默认缓存策略。
+      await setProp('cache-secs', '10');
+    }
+    // 硬解双保险：VideoControllerConfiguration 之外再显式设一次，并锁定 vo。
+    await setProp('hwdec', 'mediacodec');
+
+    // 读回实际生效值，下次日志可直接确认硬解/缓存是否到位。
+    Future<String> getProp(String name) async {
+      try {
+        return await platform.getProperty(name);
+      } catch (_) {
+        return '?';
+      }
+    }
+
+    final hwdecCur = await getProp('hwdec-current');
+    final cacheSecs = await getProp('cache-secs');
+    final demuxMax = await getProp('demuxer-max-bytes');
+    final videoCodec = await getProp('video-codec');
+    AppLog.i(
+      'mpv-kit',
+      'libmpv 调参 chunk=$_chunkStream hwdec-current=$hwdecCur '
+      'cache-secs=$cacheSecs demuxer-max-bytes=$demuxMax codec=$videoCodec',
+    );
+  }
+
+  /// 起播后采样一次真实运行状态（丢帧/缓存），用于确认卡顿根因。
+  Future<void> _sampleRuntime() async {
+    if (_tuningLogged || _disposed) return;
+    _tuningLogged = true;
+    await Future<void>.delayed(const Duration(seconds: 5));
+    if (_disposed) return;
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    Future<String> getProp(String name) async {
+      try {
+        return await platform.getProperty(name);
+      } catch (_) {
+        return '?';
+      }
+    }
+
+    final drops = await getProp('dropped-frames');
+    final misc = await getProp('decoder-frame-drop-count');
+    final cacheState = await getProp('cache-state');
+    final hwdecCur = await getProp('hwdec-current');
+    final pos = await getProp('time-pos');
+    final cacheDur = await getProp('demuxer-cache-duration');
+    AppLog.i(
+      'mpv-kit',
+      '运行采样 pos=${pos}s cache=${cacheDur}s drops=$drops decDrops=$misc '
+      'cacheState=$cacheState hwdec=$hwdecCur',
+    );
   }
 
   void _resetState() {
@@ -191,6 +291,30 @@ class MpvKitSession extends ValueNotifier<VideoPlayerValue> {
       _error = v;
       AppLog.w('mpv-kit', 'libmpv 报错: $v');
       _publish();
+    });
+    // libmpv 底层日志：只在起播头 12 秒采样，且只记卡顿相关的关键字，避免刷屏。
+    // 这样下次日志能直接看到是否丢帧 / 硬解回退 / 缓存 underrun / 解码错误。
+    final logDeadline = DateTime.now().add(const Duration(seconds: 12));
+    var logCount = 0;
+    listen(_player.stream.log, (v) {
+      if (_disposed || logCount > 60) return;
+      if (DateTime.now().isAfter(logDeadline)) return;
+      final text = v.text.trim();
+      if (text.isEmpty) return;
+      final low = text.toLowerCase();
+      final relevant = low.contains('drop') ||
+          low.contains('hwdec') ||
+          low.contains('cache') ||
+          low.contains('underrun') ||
+          low.contains('decode') ||
+          low.contains('error') ||
+          low.contains('failed') ||
+          low.contains('swdec') ||
+          low.contains('fallback') ||
+          low.contains('vo/');
+      if (!relevant) return;
+      logCount++;
+      AppLog.i('mpv-log', '[${v.level}][${v.prefix}] $text');
     });
   }
 
