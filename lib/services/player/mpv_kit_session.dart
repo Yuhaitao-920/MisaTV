@@ -152,9 +152,10 @@ class MpvKitSession extends ValueNotifier<VideoPlayerValue> {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     if (platform == null) return;
+    final np = platform; // 非空绑定，闭包内类型提升才生效
     Future<void> setProp(String name, String value) async {
       try {
-        await platform.setProperty(name, value);
+        await np.setProperty(name, value);
       } catch (e) {
         AppLog.w('mpv-kit', 'set $name=$value 失败: $e');
       }
@@ -176,7 +177,7 @@ class MpvKitSession extends ValueNotifier<VideoPlayerValue> {
     // 读回实际生效值，下次日志可直接确认硬解/缓存是否到位。
     Future<String> getProp(String name) async {
       try {
-        return await platform.getProperty(name);
+        return await np.getProperty(name);
       } catch (_) {
         return '?';
       }
