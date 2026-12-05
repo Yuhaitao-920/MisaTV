@@ -15,13 +15,32 @@ import '../../models/player_fit.dart';
 class MpvKitSession extends ValueNotifier<VideoPlayerValue> {
   MpvKitSession({required this.headers})
     : _player = Player(
-        configuration: const PlayerConfiguration(title: 'MisaTV'),
+        configuration: const PlayerConfiguration(
+          title: 'MisaTV',
+          // 网盘分片流（127.0.0.1:19979/chunk）逐段拉取，默认 32MB
+          // demuxer 缓存偏小，网络抖动就会停等卡顿。放大到 128MB，
+          // 让 libmpv 预读更多分片，播放更稳。
+          bufferSize: 128 * 1024 * 1024,
+        ),
       ),
       super(const VideoPlayerValue.uninitialized());
 
   final Map<String, String> headers;
   final Player _player;
-  late final VideoController videoController = VideoController(_player);
+
+  /// 显式开启 MediaCodec 硬件解码。
+  ///
+  /// 之前用默认 VideoControllerConfiguration（hwdec 未设），Android 上
+  /// libmpv 走软解；网盘 4K / 高码率片源软解必然卡顿（内置 video_player
+  /// 走 FFmpeg + MediaCodec 硬解所以不卡）。这里按 media_kit 官方
+  /// Android 硬解方案设 hwdec=mediacodec。
+  late final VideoController videoController = VideoController(
+    _player,
+    configuration: const VideoControllerConfiguration(
+      hwdec: 'mediacodec',
+      enableHardwareAcceleration: true,
+    ),
+  );
 
   /// 用取消闭包保存订阅，规避不同 `Stream<T>` 的 `StreamSubscription<T>` 泛型不匹配。
   final List<Future<void> Function()> _cancelSubs = <Future<void> Function()>[];
