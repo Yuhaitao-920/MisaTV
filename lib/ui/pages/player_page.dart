@@ -3369,8 +3369,20 @@ class _PlayerPageState extends State<PlayerPage>
             LayoutBuilder(
               builder: (context, barConstraints) {
                 final compact = barConstraints.maxWidth < 1000;
-                return Row(
-                  children: [
+                // 控制栏按钮统一规格：图标 20 / 按钮 40×40 / 等间距，
+                // 让左侧控制键与右侧功能键高低一致、对齐成一条线。
+                return IconButtonTheme(
+                  data: IconButtonThemeData(
+                    style: IconButton.styleFrom(
+                      iconSize: 20,
+                      minimumSize: const Size(40, 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
                 if (!_live)
                   IconButton(
                     tooltip: '上一集',
@@ -3434,7 +3446,7 @@ class _PlayerPageState extends State<PlayerPage>
                   child: Wrap(
                     alignment: WrapAlignment.end,
                     crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 2,
+                    spacing: 4,
                     runSpacing: 0,
                     children: [
                           if (!_live)
@@ -3522,13 +3534,13 @@ class _PlayerPageState extends State<PlayerPage>
                               onPressed: _openWithMpv,
                               style: TextButton.styleFrom(
                                 padding: const EdgeInsets.symmetric(horizontal: 4),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                minimumSize: const Size(0, 40),
+                                tapTargetSize: MaterialTapTargetSize.padded,
                               ),
                               icon: const Icon(
                                 Icons.open_in_new_rounded,
                                 color: Colors.white70,
-                                size: 18,
+                                size: 20,
                               ),
                               label: compact
                                   ? const SizedBox.shrink()
@@ -3544,13 +3556,13 @@ class _PlayerPageState extends State<PlayerPage>
                             onPressed: _showSpeed,
                             style: TextButton.styleFrom(
                               padding: const EdgeInsets.symmetric(horizontal: 4),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              minimumSize: const Size(0, 40),
+                              tapTargetSize: MaterialTapTargetSize.padded,
                             ),
                             icon: const Icon(
                               Icons.speed_rounded,
                               color: Colors.white70,
-                              size: 18,
+                              size: 20,
                             ),
                             label: compact
                                 ? const SizedBox.shrink()
@@ -3567,13 +3579,13 @@ class _PlayerPageState extends State<PlayerPage>
                               onPressed: _flowToDevice,
                               style: TextButton.styleFrom(
                                 padding: const EdgeInsets.symmetric(horizontal: 4),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                minimumSize: const Size(0, 40),
+                                tapTargetSize: MaterialTapTargetSize.padded,
                               ),
                               icon: const Icon(
                                 Icons.devices_rounded,
                                 color: Colors.white70,
-                                size: 18,
+                                size: 20,
                               ),
                               label: compact
                                   ? const SizedBox.shrink()
@@ -3599,7 +3611,8 @@ class _PlayerPageState extends State<PlayerPage>
                   ),
                 ),
                   ],
-              );
+                  ),
+                );
               },
             ),
           ],
@@ -3646,14 +3659,15 @@ class _PlayerPageState extends State<PlayerPage>
       onTap: onTap,
       onLongPress: onLongPress,
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 5, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 10),
         child: Row(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Icon(icon, color: color, size: 16),
+            Icon(icon, color: color, size: 20),
             if (!compact) ...[
               const SizedBox(width: 3),
-              Text(label, style: TextStyle(color: color, fontSize: 11)),
+              Text(label, style: TextStyle(color: color, fontSize: 12)),
             ],
           ],
         ),
