@@ -241,54 +241,51 @@ class _HeroFontTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
+          LayoutBuilder(
+            builder: (context, tileConstraints) {
+              final info = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          pack.title,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (installed) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primary.withValues(
+                              alpha: 0.16,
+                            ),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
                           child: Text(
-                            pack.title,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
+                            '已安装',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.primary,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
-                        if (installed) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.primary.withValues(
-                                alpha: 0.16,
-                              ),
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Text(
-                              '已安装',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: theme.colorScheme.primary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
                       ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(pack.tagline, style: hint),
-                    if (custom != null) Text('当前使用：$custom', style: hint),
-                  ],
-                ),
-              ),
-              if (!busy) ...[
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(pack.tagline, style: hint),
+                  if (custom != null) Text('当前使用：$custom', style: hint),
+                ],
+              );
+              final actions = <Widget>[
                 if (installed)
                   TextButton(
                     onPressed: () => _remove(context),
@@ -303,8 +300,32 @@ class _HeroFontTile extends StatelessWidget {
                   onPressed: () => _import(context),
                   child: const Text('导入本地'),
                 ),
-              ],
-            ],
+              ];
+              // 窄屏手机：文字独占一行，按钮另起一行右对齐，避免标题/说明被挤成竖排；
+              // 宽屏 TV 保持原来的「文字左、按钮右」横排。
+              if (tileConstraints.maxWidth < 420) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    info,
+                    if (!busy) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: actions,
+                      ),
+                    ],
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: info),
+                  if (!busy) ...actions,
+                ],
+              );
+            },
           ),
           if (busy) ...[
             const SizedBox(height: 10),
