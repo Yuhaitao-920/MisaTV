@@ -81,7 +81,8 @@ class _HeroFontsDialogState extends State<_HeroFontsDialog> {
     return AlertDialog(
       title: const Text('沉浸标题字体'),
       content: SizedBox(
-        width: 680,
+        // 宽度自适应：TV 宽屏保持 680，手机窄屏按屏幕收缩，避免溢出。
+        width: (MediaQuery.sizeOf(context).width - 48).clamp(280.0, 680.0),
         height: (MediaQuery.sizeOf(context).height - 230).clamp(300.0, 580.0),
         child: AnimatedBuilder(
           animation: HeroFontService.instance,
@@ -97,17 +98,14 @@ class _HeroFontsDialogState extends State<_HeroFontsDialog> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Hero 标题会按影片的地区与类型自动选择字体和排版；'
-                        '字体不随安装包内置，下载或导入后才生效。',
-                        style: hint,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    FilledButton.tonal(
+                LayoutBuilder(
+                  builder: (context, topConstraints) {
+                    final desc = Text(
+                      'Hero 标题会按影片的地区与类型自动选择字体和排版；'
+                      '字体不随安装包内置，下载或导入后才生效。',
+                      style: hint,
+                    );
+                    final bulkButton = FilledButton.tonal(
                       onPressed: _bulk || missing == 0 ? null : _installMissing,
                       child: Text(
                         _bulk
@@ -116,8 +114,26 @@ class _HeroFontsDialogState extends State<_HeroFontsDialog> {
                             ? '已全部安装'
                             : '下载全部缺失（${missingSize.toStringAsFixed(1)} MB）',
                       ),
-                    ),
-                  ],
+                    );
+                    // 宽屏 TV 保持横排；窄屏手机改为上下排列，避免说明文字被挤成竖排。
+                    if (topConstraints.maxWidth >= 560) {
+                      return Row(
+                        children: [
+                          Expanded(child: desc),
+                          const SizedBox(width: 12),
+                          bulkButton,
+                        ],
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        desc,
+                        const SizedBox(height: 12),
+                        bulkButton,
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 12),
                 Expanded(
